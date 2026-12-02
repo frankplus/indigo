@@ -506,6 +506,16 @@ static bool use_web_apps = false;
 #endif
 #ifdef RPI_MANAGEMENT
 static bool use_rpi_management = false;
+
+// The WiFi settings are read back from rpi_ctrl.sh now and then, as the network can change without this server
+// (fallback to the AP, nmcli), and often for a while after a change, as rpi_ctrl.sh may switch in the background
+// and fall back to the previous network: 15 checks 10 s apart cover two 60 s connection attempts.
+#define WIFI_CHECK_INTERVAL 60
+#define WIFI_QUICK_CHECK_INTERVAL 10
+#define WIFI_QUICK_CHECKS 15
+static pthread_mutex_t wifi_mutex = PTHREAD_MUTEX_INITIALIZER;
+static indigo_timer *wifi_timer = NULL;
+static int wifi_quick_checks = 0;
 #endif /* RPI_MANAGEMENT */
 
 #define SERVER_ARGV_SIZE 128
@@ -982,7 +992,18 @@ static void check_versions(indigo_device *device) {
 	}
 }
 
-static void update_wifi_setings(indigo_device *device) {
+static void read_wifi_settings(indigo_device *device, bool always) {
+	char ap_ssid[INDIGO_VALUE_SIZE], ap_password[INDIGO_VALUE_SIZE], infrastructure_ssid[INDIGO_VALUE_SIZE], country_code[INDIGO_VALUE_SIZE];
+	INDIGO_COPY_VALUE(ap_ssid, SERVER_WIFI_AP_SSID_ITEM->text.value);
+	INDIGO_COPY_VALUE(ap_password, SERVER_WIFI_AP_PASSWORD_ITEM->text.value);
+	INDIGO_COPY_VALUE(infrastructure_ssid, SERVER_WIFI_INFRASTRUCTURE_SSID_ITEM->text.value);
+	INDIGO_COPY_VALUE(country_code, SERVER_WIFI_COUNTRY_CODE_ITEM->text.value);
+	double channel = SERVER_WIFI_CHANNEL_ITEM->number.value;
+	indigo_property_state ap_state = SERVER_WIFI_AP_PROPERTY->state;
+	indigo_property_state infrastructure_state = SERVER_WIFI_INFRASTRUCTURE_PROPERTY->state;
+	indigo_property_state channel_state = SERVER_WIFI_CHANNEL_PROPERTY->state;
+	indigo_property_state country_code_state = SERVER_WIFI_COUNTRY_CODE_PROPERTY->state;
+
 	char *line = execute_query("s_rpi_ctrl.sh --get-wifi-server");
 	SERVER_WIFI_AP_PROPERTY->state=INDIGO_OK_STATE;
 	if (line) {
@@ -1062,10 +1083,45 @@ static void update_wifi_setings(indigo_device *device) {
 		SERVER_WIFI_COUNTRY_CODE_ITEM->text.value[0] = '\0';
 	}
 
-	indigo_update_property(device, SERVER_WIFI_COUNTRY_CODE_PROPERTY, NULL);
-	indigo_update_property(device, SERVER_WIFI_AP_PROPERTY, NULL);
-	indigo_update_property(device, SERVER_WIFI_CHANNEL_PROPERTY, NULL);
-	indigo_update_property(device, SERVER_WIFI_INFRASTRUCTURE_PROPERTY, NULL);
+	if (always || strcmp(country_code, SERVER_WIFI_COUNTRY_CODE_ITEM->text.value) || country_code_state != SERVER_WIFI_COUNTRY_CODE_PROPERTY->state) {
+		indigo_update_property(device, SERVER_WIFI_COUNTRY_CODE_PROPERTY, NULL);
+	}
+	if (always || strcmp(ap_ssid, SERVER_WIFI_AP_SSID_ITEM->text.value) || strcmp(ap_password, SERVER_WIFI_AP_PASSWORD_ITEM->text.value) || ap_state != SERVER_WIFI_AP_PROPERTY->state) {
+		indigo_update_property(device, SERVER_WIFI_AP_PROPERTY, NULL);
+	}
+	if (always || channel != SERVER_WIFI_CHANNEL_ITEM->number.value || channel_state != SERVER_WIFI_CHANNEL_PROPERTY->state) {
+		indigo_update_property(device, SERVER_WIFI_CHANNEL_PROPERTY, NULL);
+	}
+	if (always || strcmp(infrastructure_ssid, SERVER_WIFI_INFRASTRUCTURE_SSID_ITEM->text.value) || infrastructure_state != SERVER_WIFI_INFRASTRUCTURE_PROPERTY->state) {
+		indigo_update_property(device, SERVER_WIFI_INFRASTRUCTURE_PROPERTY, NULL);
+	}
+}
+
+static void update_wifi_setings(indigo_device *device) {
+	pthread_mutex_lock(&wifi_mutex);
+	read_wifi_settings(device, true);
+	pthread_mutex_unlock(&wifi_mutex);
+}
+
+static void check_wifi_settings(indigo_device *device) {
+	pthread_mutex_lock(&wifi_mutex);
+	read_wifi_settings(device, false);
+	double delay = WIFI_CHECK_INTERVAL;
+	if (wifi_quick_checks > 0) {
+		wifi_quick_checks--;
+		delay = WIFI_QUICK_CHECK_INTERVAL;
+	}
+	indigo_reschedule_timer(device, delay, &wifi_timer);
+	pthread_mutex_unlock(&wifi_mutex);
+}
+
+// While check_wifi_settings() runs the timer cannot be rescheduled from here (indigo_reschedule_timer() fails and
+// logs it), but the check then sees wifi_quick_checks and reschedules itself.
+static void watch_wifi_change(indigo_device *device) {
+	pthread_mutex_lock(&wifi_mutex);
+	wifi_quick_checks = WIFI_QUICK_CHECKS;
+	indigo_reschedule_timer(device, WIFI_QUICK_CHECK_INTERVAL, &wifi_timer);
+	pthread_mutex_unlock(&wifi_mutex);
 }
 
 #endif
@@ -1169,9 +1225,7 @@ static indigo_result attach(indigo_device *device) {
 			}
 			free(line);
 		}
-		if (SERVER_WIFI_INFRASTRUCTURE_PROPERTY->state == INDIGO_ALERT_STATE && SERVER_WIFI_AP_PROPERTY->state == INDIGO_ALERT_STATE) {
-			indigo_set_timer(device, 30, update_wifi_setings, NULL);
-		}
+		indigo_set_timer(device, WIFI_CHECK_INTERVAL, check_wifi_settings, &wifi_timer);
 		SERVER_HOST_TIME_PROPERTY = indigo_init_text_property(NULL, server_device.name, SERVER_HOST_TIME_PROPERTY_NAME, MAIN_GROUP, "Set host time", INDIGO_OK_STATE, INDIGO_RW_PERM, 1);
 		indigo_init_text_item(SERVER_HOST_TIME_ITEM, SERVER_HOST_TIME_ITEM_NAME, "Host time", "");
 		SERVER_SHUTDOWN_PROPERTY = indigo_init_switch_property(NULL, server_device.name, SERVER_SHUTDOWN_PROPERTY_NAME, MAIN_GROUP, "Shutdown host computer", INDIGO_OK_STATE, INDIGO_RW_PERM, INDIGO_ANY_OF_MANY_RULE, 1);
@@ -1527,6 +1581,7 @@ static indigo_result change_property(indigo_device *device, indigo_client *clien
 		char country_code[INDIGO_VALUE_SIZE * 4 + 3];
 		execute_command(device, SERVER_WIFI_COUNTRY_CODE_PROPERTY, "s_rpi_ctrl.sh --set-wifi-country-code %s", shell_escape(SERVER_WIFI_COUNTRY_CODE_ITEM->text.value, country_code, sizeof(country_code)));
 		update_wifi_setings(device);
+		watch_wifi_change(device);
 		return INDIGO_OK;
 	} else if (indigo_property_match(SERVER_WIFI_AP_PROPERTY, property)) {
 		// -------------------------------------------------------------------------------- WIFI_AP
@@ -1534,6 +1589,7 @@ static indigo_result change_property(indigo_device *device, indigo_client *clien
 		char ap_ssid[INDIGO_VALUE_SIZE * 4 + 3], ap_password[INDIGO_VALUE_SIZE * 4 + 3];
 		execute_command(device, SERVER_WIFI_AP_PROPERTY, "s_rpi_ctrl.sh --set-wifi-server %s %s", shell_escape(SERVER_WIFI_AP_SSID_ITEM->text.value, ap_ssid, sizeof(ap_ssid)), shell_escape(SERVER_WIFI_AP_PASSWORD_ITEM->text.value, ap_password, sizeof(ap_password)));
 		update_wifi_setings(device);
+		watch_wifi_change(device);
 		return INDIGO_OK;
 	} else if (indigo_property_match(SERVER_WIFI_INFRASTRUCTURE_PROPERTY, property)) {
 		// -------------------------------------------------------------------------------- WIFI_INFRASTRUCTURE
@@ -1541,6 +1597,7 @@ static indigo_result change_property(indigo_device *device, indigo_client *clien
 		char infra_ssid[INDIGO_VALUE_SIZE * 4 + 3], infra_password[INDIGO_VALUE_SIZE * 4 + 3];
 		execute_command(device, SERVER_WIFI_INFRASTRUCTURE_PROPERTY, "s_rpi_ctrl.sh --set-wifi-client %s %s", shell_escape(SERVER_WIFI_INFRASTRUCTURE_SSID_ITEM->text.value, infra_ssid, sizeof(infra_ssid)), shell_escape(SERVER_WIFI_INFRASTRUCTURE_PASSWORD_ITEM->text.value, infra_password, sizeof(infra_password)));
 		update_wifi_setings(device);
+		watch_wifi_change(device);
 		return INDIGO_OK;
 	} else if (indigo_property_match(SERVER_WIFI_CHANNEL_PROPERTY, property)) {
 		// -------------------------------------------------------------------------------- SERVER_WIFI_CHANNEL
@@ -1616,6 +1673,7 @@ static indigo_result detach(indigo_device *device) {
 	indigo_delete_property(device, SERVER_FEATURES_PROPERTY, NULL);
 #ifdef RPI_MANAGEMENT
 	if (use_rpi_management) {
+		indigo_cancel_timer_sync(device, &wifi_timer);
 		indigo_delete_property(device, SERVER_WIFI_COUNTRY_CODE_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_WIFI_AP_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_WIFI_INFRASTRUCTURE_PROPERTY, NULL);

@@ -84,6 +84,9 @@ OPT_REBOOT=0
 # Reset RPi access point settings.
 OPT_WIFI_AP_RESET=0
 
+# List the visible WiFi networks.
+OPT_WIFI_LIST=0
+
 # Verbose ALERT messages.
 OPT_VERBOSE=0
 
@@ -158,6 +161,7 @@ __usage() {
 	 "\t--get-wifi-client\n" \
 	 "\t--set-wifi-client <ssid> <password> (empty password: the saved one of a known network, otherwise an open network; replies at once and switches in the background)\n" \
 	 "\t--reset-wifi-server\n" \
+	 "\t--list-wifi-networks (one line per network: <signal>\\t<security>\\t<ssid>, strongest first)\n" \
 	 "\t--list-available-versions\n" \
 	 "\t--install-version <package-version>\n" \
 	 "\t--get-date\n" \
@@ -676,6 +680,26 @@ __get-wifi-client() {
 }
 
 ###############################################
+# List the visible WiFi networks, one per line:
+# "{signal}\t{security}\t{ssid}", strongest
+# first, one line per SSID. A single radio does
+# not scan while it is an AP, so in AP mode the
+# list is the last scan NetworkManager kept.
+###############################################
+__list-wifi-networks() {
+
+    local rescan=yes
+    [[ "$(__get-wifi-mode)" == "wifi-server" ]] && rescan=no
+    # -e no: SSIDs keep their colons; the tab split below needs SSID last.
+    ${NM_CLI} -t -e no -f SIGNAL,SECURITY,SSID dev wifi list ifname ${WIFI_DEV} --rescan ${rescan} 2>/dev/null |
+        awk '{ i = index($0, ":"); sig = substr($0, 1, i - 1); r = substr($0, i + 1); j = index(r, ":");
+               if (sig ~ /^[0-9]+$/ && j > 0 && j < length(r)) print sig "\t" substr(r, 1, j - 1) "\t" substr(r, j + 1) }' |
+        sort -t $'\t' -k1,1nr |
+        awk -F '\t' '!seen[$3]++'
+    exit 0
+}
+
+###############################################
 # Activate the AP when the WiFi device is not
 # connected and Ethernet has no carrier.
 ###############################################
@@ -809,6 +833,9 @@ do
 	--reset-wifi-server)
 	    OPT_WIFI_AP_RESET=1
 	    ;;
+	--list-wifi-networks)
+	    OPT_WIFI_LIST=1
+	    ;;
 	--list-available-versions)
 	    OPT_LIST_AVAIL_VERSIONS=1
 	    ;;
@@ -878,6 +905,7 @@ __check_file_exists ${RPI_CFG_EXE}
 [[ ${OPT_WIFI_CN_SET} -eq 1 ]] && { __set-wifi-client; }
 [[ ${OPT_WIFI_CN_SWITCH} -eq 1 ]] && { __switch-wifi-client; }
 [[ ${OPT_WIFI_AP_RESET} -eq 1 ]] && { __reset-wifi-server; }
+[[ ${OPT_WIFI_LIST} -eq 1 ]] && { __list-wifi-networks; }
 [[ ${OPT_LIST_AVAIL_VERSIONS} -eq 1 ]] && { __list-available-versions; }
 [[ ! -z ${OPT_INSTALL_VERSION} ]] && { __install-version ${OPT_INSTALL_VERSION}; }
 [[ ${OPT_GET_DATE} -eq 1 ]] && { __get-date; }

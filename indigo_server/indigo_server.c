@@ -410,6 +410,8 @@ static indigo_property *wifi_country_code_property;
 static indigo_property *wifi_ap_property;
 static indigo_property *wifi_infrastructure_property;
 static indigo_property *wifi_channel_property;
+static indigo_property *wifi_scan_property;
+static indigo_property *wifi_networks_property;
 static indigo_property *internet_sharing_property;
 static indigo_property *host_time_property;
 static indigo_property *shutdown_property;
@@ -478,6 +480,11 @@ static volatile sig_atomic_t runLoop = true;
 #define SERVER_WIFI_COUNTRY_CODE_PROPERTY					wifi_country_code_property
 #define SERVER_WIFI_COUNTRY_CODE_ITEM							(SERVER_WIFI_COUNTRY_CODE_PROPERTY->items + 0)
 
+#define SERVER_WIFI_SCAN_PROPERTY									wifi_scan_property
+#define SERVER_WIFI_SCAN_ITEM											(SERVER_WIFI_SCAN_PROPERTY->items + 0)
+
+#define SERVER_WIFI_NETWORKS_PROPERTY							wifi_networks_property
+
 #define SERVER_INTERNET_SHARING_PROPERTY					internet_sharing_property
 #define SERVER_INTERNET_SHARING_DISABLED_ITEM			(SERVER_INTERNET_SHARING_PROPERTY->items + 0)
 #define SERVER_INTERNET_SHARING_ENABLED_ITEM			(SERVER_INTERNET_SHARING_PROPERTY->items + 1)
@@ -516,6 +523,8 @@ static bool use_rpi_management = false;
 static pthread_mutex_t wifi_mutex = PTHREAD_MUTEX_INITIALIZER;
 static indigo_timer *wifi_timer = NULL;
 static int wifi_quick_checks = 0;
+static indigo_timer *wifi_scan_timer = NULL;
+#define WIFI_NETWORKS_MAX 32
 #endif /* RPI_MANAGEMENT */
 
 #define SERVER_ARGV_SIZE 128
@@ -1124,6 +1133,51 @@ static void watch_wifi_change(indigo_device *device) {
 	pthread_mutex_unlock(&wifi_mutex);
 }
 
+// WIFI_NETWORKS has one item per visible network: the value is the SSID, the label also gives the signal and the
+// security. The item count changes with each scan, so the property is deleted and defined again.
+static void scan_wifi_networks(indigo_device *device) {
+	char names[WIFI_NETWORKS_MAX][INDIGO_VALUE_SIZE], labels[WIFI_NETWORKS_MAX][INDIGO_VALUE_SIZE];
+	int count = 0;
+	bool ok = false;
+	FILE *output = popen("s_rpi_ctrl.sh --list-wifi-networks", "r");
+	if (output) {
+		char *line = NULL;
+		size_t size = 0;
+		while (count < WIFI_NETWORKS_MAX && getline(&line, &size, output) >= 0) {
+			char *nl = strchr(line, '\n');
+			if (nl) {
+				*nl = 0;
+			}
+			char *security = strchr(line, '\t');
+			char *ssid = security ? strchr(security + 1, '\t') : NULL;
+			if (ssid == NULL || ssid[1] == 0) {
+				continue;
+			}
+			*security++ = 0;
+			*ssid++ = 0;
+			INDIGO_COPY_VALUE(names[count], ssid);
+			snprintf(labels[count], INDIGO_VALUE_SIZE, "%s (%s%%%s%s)", ssid, line, *security ? ", " : "", security);
+			count++;
+		}
+		if (line) {
+			free(line);
+		}
+		ok = pclose(output) == 0;
+	}
+	indigo_delete_property(device, SERVER_WIFI_NETWORKS_PROPERTY, NULL);
+	SERVER_WIFI_NETWORKS_PROPERTY = indigo_resize_property(SERVER_WIFI_NETWORKS_PROPERTY, count);
+	for (int i = 0; i < count; i++) {
+		char name[INDIGO_NAME_SIZE];
+		snprintf(name, sizeof(name), "NETWORK_%d", i);
+		indigo_init_text_item(SERVER_WIFI_NETWORKS_PROPERTY->items + i, name, labels[i], names[i]);
+	}
+	SERVER_WIFI_NETWORKS_PROPERTY->state = ok ? INDIGO_OK_STATE : INDIGO_ALERT_STATE;
+	indigo_define_property(device, SERVER_WIFI_NETWORKS_PROPERTY, NULL);
+	SERVER_WIFI_SCAN_ITEM->sw.value = false;
+	SERVER_WIFI_SCAN_PROPERTY->state = ok ? INDIGO_OK_STATE : INDIGO_ALERT_STATE;
+	indigo_update_property(device, SERVER_WIFI_SCAN_PROPERTY, ok ? NULL : "WiFi scan failed");
+}
+
 #endif
 
 static indigo_result attach(indigo_device *device) {
@@ -1215,6 +1269,10 @@ static indigo_result attach(indigo_device *device) {
 
 		update_wifi_setings(device);
 
+		SERVER_WIFI_SCAN_PROPERTY = indigo_init_switch_property(NULL, server_device.name, SERVER_WIFI_SCAN_PROPERTY_NAME, MAIN_GROUP, "Scan WiFi networks", INDIGO_OK_STATE, INDIGO_RW_PERM, INDIGO_AT_MOST_ONE_RULE, 1);
+		indigo_init_switch_item(SERVER_WIFI_SCAN_ITEM, SERVER_WIFI_SCAN_ITEM_NAME, "Scan", false);
+		SERVER_WIFI_NETWORKS_PROPERTY = indigo_init_text_property(NULL, server_device.name, SERVER_WIFI_NETWORKS_PROPERTY_NAME, MAIN_GROUP, "Visible WiFi networks", INDIGO_IDLE_STATE, INDIGO_RO_PERM, 0);
+
 		SERVER_INTERNET_SHARING_PROPERTY = indigo_init_switch_property(NULL, server_device.name, SERVER_INTERNET_SHARING_PROPERTY_NAME, MAIN_GROUP, "Internet sharing", INDIGO_OK_STATE, INDIGO_RW_PERM, INDIGO_ONE_OF_MANY_RULE, 2);
 		indigo_init_switch_item(SERVER_INTERNET_SHARING_DISABLED_ITEM, SERVER_INTERNET_SHARING_DISABLED_ITEM_NAME, "Disabled", true);
 		indigo_init_switch_item(SERVER_INTERNET_SHARING_ENABLED_ITEM, SERVER_INTERNET_SHARING_ENABLED_ITEM_NAME, "Enabled", false);
@@ -1226,6 +1284,8 @@ static indigo_result attach(indigo_device *device) {
 			free(line);
 		}
 		indigo_set_timer(device, WIFI_CHECK_INTERVAL, check_wifi_settings, &wifi_timer);
+		SERVER_WIFI_SCAN_PROPERTY->state = INDIGO_BUSY_STATE;
+		indigo_set_timer(device, 0, scan_wifi_networks, &wifi_scan_timer);
 		SERVER_HOST_TIME_PROPERTY = indigo_init_text_property(NULL, server_device.name, SERVER_HOST_TIME_PROPERTY_NAME, MAIN_GROUP, "Set host time", INDIGO_OK_STATE, INDIGO_RW_PERM, 1);
 		indigo_init_text_item(SERVER_HOST_TIME_ITEM, SERVER_HOST_TIME_ITEM_NAME, "Host time", "");
 		SERVER_SHUTDOWN_PROPERTY = indigo_init_switch_property(NULL, server_device.name, SERVER_SHUTDOWN_PROPERTY_NAME, MAIN_GROUP, "Shutdown host computer", INDIGO_OK_STATE, INDIGO_RW_PERM, INDIGO_ANY_OF_MANY_RULE, 1);
@@ -1286,6 +1346,8 @@ static indigo_result enumerate_properties(indigo_device *device, indigo_client *
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_WIFI_AP_PROPERTY);
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_WIFI_INFRASTRUCTURE_PROPERTY);
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_WIFI_CHANNEL_PROPERTY);
+		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_WIFI_SCAN_PROPERTY);
+		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_WIFI_NETWORKS_PROPERTY);
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_INTERNET_SHARING_PROPERTY);
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_HOST_TIME_PROPERTY);
 		INDIGO_DEFINE_MATCHING_PROPERTY(SERVER_SHUTDOWN_PROPERTY);
@@ -1599,6 +1661,17 @@ static indigo_result change_property(indigo_device *device, indigo_client *clien
 		update_wifi_setings(device);
 		watch_wifi_change(device);
 		return INDIGO_OK;
+	} else if (indigo_property_match(SERVER_WIFI_SCAN_PROPERTY, property)) {
+		// -------------------------------------------------------------------------------- WIFI_SCAN
+		indigo_property_copy_values(SERVER_WIFI_SCAN_PROPERTY, property, false);
+		if (SERVER_WIFI_SCAN_ITEM->sw.value && SERVER_WIFI_SCAN_PROPERTY->state != INDIGO_BUSY_STATE) {
+			SERVER_WIFI_SCAN_PROPERTY->state = INDIGO_BUSY_STATE;
+			indigo_update_property(device, SERVER_WIFI_SCAN_PROPERTY, NULL);
+			indigo_set_timer(device, 0, scan_wifi_networks, &wifi_scan_timer);
+		} else {
+			indigo_update_property(device, SERVER_WIFI_SCAN_PROPERTY, NULL);
+		}
+		return INDIGO_OK;
 	} else if (indigo_property_match(SERVER_WIFI_CHANNEL_PROPERTY, property)) {
 		// -------------------------------------------------------------------------------- SERVER_WIFI_CHANNEL
 		indigo_property_copy_values(SERVER_WIFI_CHANNEL_PROPERTY, property, false);
@@ -1674,10 +1747,13 @@ static indigo_result detach(indigo_device *device) {
 #ifdef RPI_MANAGEMENT
 	if (use_rpi_management) {
 		indigo_cancel_timer_sync(device, &wifi_timer);
+		indigo_cancel_timer_sync(device, &wifi_scan_timer);
 		indigo_delete_property(device, SERVER_WIFI_COUNTRY_CODE_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_WIFI_AP_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_WIFI_INFRASTRUCTURE_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_WIFI_CHANNEL_PROPERTY, NULL);
+		indigo_delete_property(device, SERVER_WIFI_SCAN_PROPERTY, NULL);
+		indigo_delete_property(device, SERVER_WIFI_NETWORKS_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_INTERNET_SHARING_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_HOST_TIME_PROPERTY, NULL);
 		indigo_delete_property(device, SERVER_SHUTDOWN_PROPERTY, NULL);
@@ -1700,6 +1776,8 @@ static indigo_result detach(indigo_device *device) {
 	indigo_release_property(SERVER_WIFI_AP_PROPERTY);
 	indigo_release_property(SERVER_WIFI_INFRASTRUCTURE_PROPERTY);
 	indigo_release_property(SERVER_WIFI_CHANNEL_PROPERTY);
+	indigo_release_property(SERVER_WIFI_SCAN_PROPERTY);
+	indigo_release_property(SERVER_WIFI_NETWORKS_PROPERTY);
 	indigo_release_property(SERVER_INTERNET_SHARING_PROPERTY);
 	indigo_release_property(SERVER_HOST_TIME_PROPERTY);
 	indigo_release_property(SERVER_SHUTDOWN_PROPERTY);

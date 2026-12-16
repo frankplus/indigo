@@ -635,7 +635,7 @@ Stacks the light frames that the related (or first) Imager Agent saves during a 
 | AGENT_STACKER_STATS | number | yes | FRAMES, REJECTED, EXPOSURE, STARS, MATCHED, SHIFT_X, SHIFT_Y, ROTATION, RMS, TIME | Stack statistics and the alignment of the last frame (pixels of the sensor). BUSY while a frame is processed, ALERT when it was rejected. |
 | AGENT_STACKER_IMAGE | blob | yes | IMAGE | Stretched JPEG of the stack. |
 | AGENT_STACKER_RESET | switch | no | RESET | Start a new stack; the previous FITS stack is kept with a time suffix. |
-| AGENT_STACKER_SESSIONS | switch | no | dynamic night/folder names | Saved sessions, newest night first. Selecting one publishes its stack in `AGENT_STACKER_SESSION_IMAGE`. |
+| AGENT_STACKER_SESSIONS | switch | no | dynamic night/folder names | Saved sessions, newest night first. Labels read "M57 (Ring Nebula), 6 frames, 12m 00s". Selecting one publishes its stack in `AGENT_STACKER_SESSION_IMAGE`. |
 | AGENT_STACKER_SESSION_IMAGE | blob | yes | IMAGE | JPEG stack of the selected session. |
 
 Source: `indigo_drivers/agent_stacker/indigo_agent_stacker.c`.

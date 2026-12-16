@@ -492,7 +492,7 @@ static void scan_sessions(indigo_device *device) {
 					char name[INDIGO_NAME_SIZE], label[INDIGO_VALUE_SIZE], duration[32];
 					snprintf(name, sizeof(name), "%s/%s", nights[i], targets[j]);
 					format_duration(summary.exposure, duration, sizeof(duration));
-					snprintf(label, sizeof(label), "%s%s%s, %d frames, %s", summary.id[0] ? summary.id : targets[j], summary.name[0] ? " " : "", summary.name, summary.frames, duration);
+					snprintf(label, sizeof(label), "%s%s%s%s, %d frames, %s", summary.id[0] ? summary.id : targets[j], summary.name[0] ? " (" : "", summary.name, summary.name[0] ? ")" : "", summary.frames, duration);
 					indigo_init_switch_item(AGENT_STACKER_SESSIONS_PROPERTY->items + count, name, label, !strcmp(name, selected));
 					count++;
 				}

@@ -526,6 +526,8 @@ static void point_camera(indigo_device *device, const char *folder, const char *
 	indigo_change_text_property(FILTER_DEVICE_CONTEXT->client, imager, CCD_LOCAL_MODE_PROPERTY_NAME, 2, names, values);
 }
 
+static void save_config(indigo_device *device);
+
 static void ensure_root(indigo_device *device) {
 	if (AGENT_STACKER_FOLDERS_ROOT_ITEM->text.value[0]) {
 		return;
@@ -534,10 +536,7 @@ static void ensure_root(indigo_device *device) {
 	const char *root = DEVICE_PRIVATE_DATA->camera_folder[0] ? DEVICE_PRIVATE_DATA->camera_folder : indigo_uni_home_folder();
 	indigo_set_text_item_value(AGENT_STACKER_FOLDERS_ROOT_ITEM, root);
 	indigo_update_property(device, AGENT_STACKER_FOLDERS_PROPERTY, NULL);
-	indigo_save_property(device, NULL, AGENT_STACKER_FOLDERS_PROPERTY);
-	if (DEVICE_CONTEXT->property_save_file_handle != NULL) {
-		indigo_uni_close(&DEVICE_CONTEXT->property_save_file_handle);
-	}
+	save_config(device);
 	// sessions of earlier nights may already be there
 	scan_sessions(device);
 }
@@ -1078,9 +1077,10 @@ static indigo_result agent_device_attach(indigo_device *device) {
 		indigo_init_blob_item(AGENT_STACKER_SESSION_IMAGE_ITEM, AGENT_STACKER_SESSION_IMAGE_ITEM_NAME, "Stack of the selected session (JPEG)");
 		// --------------------------------------------------------------------------------
 		pthread_mutex_init(&DEVICE_PRIVATE_DATA->mutex, NULL);
-		indigo_load_properties(device, false);
 		INDIGO_DEVICE_ATTACH_LOG(DRIVER_NAME, device->name);
 		agent_enumerate_properties(device, NULL, NULL);
+		// the saved settings apply to defined properties only
+		indigo_load_properties(device, false);
 		indigo_async((void *(*)(void *))restore_latest, device);
 		return INDIGO_OK;
 	}

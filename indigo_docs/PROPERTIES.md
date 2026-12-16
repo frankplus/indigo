@@ -620,6 +620,26 @@ Source: `indigo_drivers/agent_guider/indigo_agent_guider.c`.
 
 Source: `indigo_drivers/agent_imager/indigo_agent_imager.c`.
 
+### Live stacker agent
+
+Stacks the light frames that the related (or first) Imager Agent saves during a batch (`AGENT_START_PROCESS.EXPOSURE`) and publishes the running mean as a JPEG. Frames are read from the file named by `CCD_IMAGE_FILE` (upload mode LOCAL or BOTH) or from `CCD_IMAGE` (CLIENT). FITS, INDIGO RAW and DSLR raw files are accepted; bayered frames are binned into RGB superpixels and aligned to the first frame by rotation and translation. A session is the observing night plus the target: the target is the catalogue object that fills the field of the latest `AGENT_PLATESOLVER_WCS` solution of any plate solver agent, or the first frame is sent to `AGENT_PLATESOLVER_IMAGE` when the target is still unknown. With `AGENT_STACKER_ORGANIZE` enabled the camera saves into ROOT/night/target/ (`CCD_LOCAL_MODE` of the imager agent) next to `stack.fits`, `stack.jpg` and `session.txt`.
+
+| Property name | Type | RO | Items | Comments |
+| ----- | ----- | ----- | ----- | ----- |
+| AGENT_STACKER_STACKING | switch | no | ENABLED, DISABLED | Stack the light frames of every batch. |
+| AGENT_STACKER_SETTINGS | number | no | BIN, MIN_STARS, PREVIEW_SIZE, SAVE_INTERVAL | Binning (even for colour frames), minimum stars to accept a frame, long side of the JPEG (0: full size), frames between FITS saves. |
+| AGENT_STACKER_ORGANIZE | switch | no | ENABLED, DISABLED | Point the camera at ROOT/night/target/ during a batch and back at ROOT after it. |
+| AGENT_STACKER_FOLDERS | text | no | ROOT | Sessions folder; empty takes the camera folder at the first batch. |
+| AGENT_STACKER_TARGET | text | no | ID, NAME | Target of the current session; writing it renames the session. |
+| AGENT_STACKER_SESSION | text | yes | NIGHT, FOLDER, SOURCE | Current session. SOURCE is catalog, manual, previous or empty (unknown). BUSY during a batch. |
+| AGENT_STACKER_STATS | number | yes | FRAMES, REJECTED, EXPOSURE, STARS, MATCHED, SHIFT_X, SHIFT_Y, ROTATION, RMS, TIME | Stack statistics and the alignment of the last frame (pixels of the sensor). BUSY while a frame is processed, ALERT when it was rejected. |
+| AGENT_STACKER_IMAGE | blob | yes | IMAGE | Stretched JPEG of the stack. |
+| AGENT_STACKER_RESET | switch | no | RESET | Start a new stack; the previous FITS stack is kept with a time suffix. |
+| AGENT_STACKER_SESSIONS | switch | no | dynamic night/folder names | Saved sessions, newest night first. Selecting one publishes its stack in `AGENT_STACKER_SESSION_IMAGE`. |
+| AGENT_STACKER_SESSION_IMAGE | blob | yes | IMAGE | JPEG stack of the selected session. |
+
+Source: `indigo_drivers/agent_stacker/indigo_agent_stacker.c`.
+
 ### Mount agent
 
 | Property name | Type | RO | Items | Comments |

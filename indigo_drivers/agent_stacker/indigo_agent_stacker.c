@@ -538,6 +538,8 @@ static void ensure_root(indigo_device *device) {
 	if (DEVICE_CONTEXT->property_save_file_handle != NULL) {
 		indigo_uni_close(&DEVICE_CONTEXT->property_save_file_handle);
 	}
+	// sessions of earlier nights may already be there
+	scan_sessions(device);
 }
 
 static void session_folder_for(indigo_device *device, const char *night, const char *id, char *folder, size_t size) {
